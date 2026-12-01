@@ -10,17 +10,20 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\View\Compilers\BladeCompiler;
 use InvalidArgumentException;
 use Lsr\TextCatalog\CatalogConfig;
+use Lsr\TextCatalog\Console\AddTextCatalogLocaleCommand;
 use Lsr\TextCatalog\Console\CompileTextCatalogCommand;
+use Lsr\TextCatalog\Console\TextCatalogStatusCommand;
 use Lsr\TextCatalog\TextCatalog;
 use Lsr\TextCatalog\TextCatalogCompiler;
 use Lsr\TextCatalog\TextCatalogLoader;
 use Lsr\TextCatalog\Translation\TextTranslator;
 use Lsr\Translations\GettextEnvironment;
 use Lsr\Translations\MessageTranslator;
+use Lsr\Translations\Php\PhpCatalogEnvironment;
 
 /**
- * Laravel adapter: catalog services, the `texts:cache:compile` Artisan command and, with lsr/translations,
- * the TextTranslator plus `@langText` / `@langHtmlText` Blade directives.
+ * Laravel adapter: catalog services, the `texts:cache:compile`, `texts:locale:add` and `texts:status` Artisan
+ * commands and, with lsr/translations, the TextTranslator plus `@langText` / `@langHtmlText` Blade directives.
  */
 final class TextCatalogServiceProvider extends ServiceProvider
 {
@@ -66,7 +69,8 @@ final class TextCatalogServiceProvider extends ServiceProvider
         if ( ! interface_exists(MessageTranslator::class)) {
             return;
         }
-        $this->app->singleton(
+        // Scoped like the lsr/translations translator it wraps, so each Octane request or queue job gets its locale.
+        $this->app->scoped(
             TextTranslator::class,
             static fn (Application $app): TextTranslator => new TextTranslator(
                 $app->make(TextCatalog::class),
@@ -75,10 +79,18 @@ final class TextCatalogServiceProvider extends ServiceProvider
                 self::sanitizer($app),
             ),
         );
-        // Bind the catalog domain to its language directory whenever lsr/translations applies a locale.
+        // Bind the catalog domain to its language directory in the environment of the configured driver; only
+        // that one is ever resolved (GettextEnvironment under `native`, PhpCatalogEnvironment under `php`).
         $this->app->extend(
             GettextEnvironment::class,
             static function (GettextEnvironment $environment, Application $app): GettextEnvironment {
+                $config = $app->make(CatalogConfig::class);
+                return $environment->withDomain($config->domain, $config->languageDirectory);
+            },
+        );
+        $this->app->extend(
+            PhpCatalogEnvironment::class,
+            static function (PhpCatalogEnvironment $environment, Application $app): PhpCatalogEnvironment {
                 $config = $app->make(CatalogConfig::class);
                 return $environment->withDomain($config->domain, $config->languageDirectory);
             },
@@ -91,7 +103,7 @@ final class TextCatalogServiceProvider extends ServiceProvider
             'text-catalog-config',
         );
         if ($this->app->runningInConsole()) {
-            $this->commands([CompileTextCatalogCommand::class]);
+            $this->commands([CompileTextCatalogCommand::class, AddTextCatalogLocaleCommand::class, TextCatalogStatusCommand::class]);
         }
         if ( ! interface_exists(MessageTranslator::class)) {
             return;

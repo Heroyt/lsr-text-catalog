@@ -54,15 +54,27 @@ final readonly class CatalogConfig
             throw new InvalidArgumentException('Compiled locales must be a non-empty list.');
         }
         foreach ($locales as $locale) {
-            if ( ! is_string($locale) || preg_match('/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)?(?:@[A-Za-z0-9_-]+)?$/D', $locale) !== 1) {
+            if ( ! is_string($locale)) {
                 throw new InvalidArgumentException('Each locale must be a safe ASCII locale identifier.');
             }
+            self::assertLocale($locale);
         }
         if (count(array_unique($locales)) !== count($locales)) {
             throw new InvalidArgumentException('Compiled locales must not contain duplicates.');
         }
         if ( ! in_array($sourceLocale, $locales, true)) {
             throw new InvalidArgumentException('The source locale must be included in compiled locales.');
+        }
+    }
+
+    /** A locale must be a safe ASCII identifier (`cs_CZ`, `sr@latin`, `de_DE.UTF-8`): it becomes a directory name. */
+    public static function isLocale(string $locale): bool {
+        return preg_match('/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)?(?:@[A-Za-z0-9_-]+)?$/D', $locale) === 1;
+    }
+
+    public static function assertLocale(string $locale): void {
+        if ( ! self::isLocale($locale)) {
+            throw new InvalidArgumentException('Each locale must be a safe ASCII locale identifier.');
         }
     }
 }

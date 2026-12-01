@@ -9,7 +9,7 @@ return [
     // Compiled PHP lookup cache: trusted build output, deployed with the application.
     'cache_file' => base_path('bootstrap/cache/text-catalog.php'),
 
-    // Gettext POT/PO/MO directory: `<locale>/LC_MESSAGES/<domain>.po`.
+    // Gettext directory: `<locale>/LC_MESSAGES/<domain>.{po,mo,php}` (the `.php` catalog serves the `php` driver).
     'language_directory' => lang_path('gettext'),
 
     // Root for portable source references in the POT/PO files.
@@ -18,7 +18,8 @@ return [
     // Dedicated gettext domain of the catalog.
     'domain' => 'catalog',
 
-    // Compiled locales; must include the source locale. Add target locales after preparing their PO files.
+    // Compiled locales; must include the source locale. Prepare a target locale with `php artisan texts:locale:add`
+    // and translate its PO file (`php artisan texts:status` shows progress) before adding it here.
     'locales' => ['en_US'],
     'source_locale' => 'en_US',
 

@@ -10,6 +10,7 @@ use Gettext\Generator\PoGenerator;
 use Gettext\Loader\PoLoader;
 use Gettext\Translation;
 use Gettext\Translations;
+use Lsr\Translations\Php\PhpCatalogWriter;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -23,7 +24,102 @@ final readonly class TextCatalogCompiler
     ) {
     }
 
+    /** Compile, validate and atomically publish every output; the frontend manifest is written last. */
     public function compile(): CompilationResult {
+        return $this->locked(fn (): CompilationResult => $this->build(true));
+    }
+
+    /**
+     * Compile and validate everything in memory and publish nothing (for CI). The result lists the outputs whose
+     * contents differ from the files on disk, for example PO files that a compile would rewrite.
+     */
+    public function check(): CompilationResult {
+        return $this->build(false);
+    }
+
+    /**
+     * Create the PO file of a locale that is not compiled yet, with every entry of the current source copy
+     * untranslated, so it can be translated before the locale is added to `locales`.
+     *
+     * @return string The created PO file.
+     */
+    public function addLocale(string $locale): string {
+        CatalogConfig::assertLocale($locale);
+        if ($locale === $this->config->sourceLocale) {
+            throw new RuntimeException($locale . ' is the source locale; compiling the catalog writes its PO file.');
+        }
+        $path = $this->poPath($locale);
+        return $this->locked(function () use ($locale, $path): string {
+            if (file_exists($path)) {
+                throw new RuntimeException($locale . ': the PO file already exists: ' . $path);
+            }
+            $translations = $this->createLocaleTranslations($locale);
+            foreach ($this->compilePot($this->loader->load()) as $entry) {
+                if ( ! $entry instanceof Translation) {
+                    throw new RuntimeException('Generated text catalog template contains an invalid translation.');
+                }
+                $translations->add(clone $entry);
+            }
+            $this->publish([$path => (new PoGenerator())->generateString($translations) . "\n"]);
+            return $path;
+        });
+    }
+
+    /**
+     * Completeness of every configured locale and of every prepared locale (one with a PO file that is not in
+     * `locales` yet) against the current source copy. Writes nothing.
+     *
+     * @return list<LocaleStatistics>
+     */
+    public function statistics(): array {
+        $template = $this->compilePot($this->loader->load());
+        $locales = $this->config->locales;
+        foreach ($this->preparedLocales() as $locale) {
+            if ( ! in_array($locale, $locales, true)) {
+                $locales[] = $locale;
+            }
+        }
+        $statistics = [];
+        foreach ($locales as $locale) {
+            $translations = $this->updateLocale($template, $locale, $locale === $this->config->sourceLocale);
+            $pluralCount = $this->pluralCount($translations);
+            $counts = ['total' => 0, 'translated' => 0, 'fuzzy' => 0, 'missing' => 0, 'obsolete' => 0];
+            foreach ($translations as $translation) {
+                if ( ! $translation instanceof Translation) {
+                    throw new RuntimeException('Text catalog contains an invalid translation.');
+                }
+                if ($translation->isDisabled()) {
+                    $counts['obsolete']++;
+                    continue;
+                }
+                $counts['total']++;
+                $complete = $translation->isTranslated() && ($translation->getPlural() === null
+                    || ! in_array('', $translation->getPluralTranslations($pluralCount - 1), true));
+                $counts[match (true) {
+                    $translation->getFlags()->has('fuzzy') => 'fuzzy',
+                    $complete => 'translated',
+                    default => 'missing',
+                }]++;
+            }
+            $statistics[] = new LocaleStatistics(
+                $locale,
+                in_array($locale, $this->config->locales, true),
+                $counts['total'],
+                $counts['translated'],
+                $counts['fuzzy'],
+                $counts['missing'],
+                $counts['obsolete'],
+            );
+        }
+        return $statistics;
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function locked(callable $callback): mixed {
         $lockPath = $this->config->frontendDirectory === null
             ? $this->config->cacheFile . '.lock'
             : rtrim($this->config->frontendDirectory, '/\\') . '/catalog.build.lock';
@@ -36,14 +132,14 @@ final readonly class TextCatalogCompiler
             if ( ! flock($lock, LOCK_EX)) {
                 throw new RuntimeException('Unable to acquire text catalog compilation lock: ' . $lockPath);
             }
-            return $this->compileLocked();
+            return $callback();
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
         }
     }
 
-    private function compileLocked(): CompilationResult {
+    private function build(bool $publish): CompilationResult {
         $definition = $this->loader->load();
         $template = $this->compilePot($definition);
         $translations = [];
@@ -56,10 +152,15 @@ final readonly class TextCatalogCompiler
         $files = [];
         $poGenerator = new PoGenerator();
         $moGenerator = (new MoGenerator())->includeHeaders();
+        // The `php` driver of lsr/translations reads `<domain>.php` next to the MO file.
+        $phpWriter = class_exists(PhpCatalogWriter::class) ? new PhpCatalogWriter() : null;
         $this->addOutput($files, $this->config->potFile, $poGenerator->generateString($template) . "\n");
         foreach ($translations as $locale => $localeTranslations) {
             $this->addOutput($files, $this->poPath($locale), $poGenerator->generateString($localeTranslations) . "\n");
             $this->addOutput($files, $this->moPath($locale), $moGenerator->generateString($localeTranslations));
+            if ($phpWriter !== null) {
+                $this->addOutput($files, $this->localePath($locale, 'php'), $phpWriter->generate($localeTranslations, $locale));
+            }
         }
         $cache = [
             'texts' => $definition->texts,
@@ -123,6 +224,15 @@ final readonly class TextCatalogCompiler
             $manifestFile = $directory . 'catalog.build.json';
             // Insertion order is publication order. The manifest is the final commit marker.
             $this->addOutput($files, $manifestFile, $this->json($manifest) . "\n");
+        }
+        if ( ! $publish) {
+            $outdated = [];
+            foreach ($files as $path => $contents) {
+                if ( ! is_file($path) || ! $this->hasContents($path, $contents)) {
+                    $outdated[] = $path;
+                }
+            }
+            return new CompilationResult($definition, $generation, $manifestFile, published: false, outdatedFiles: $outdated);
         }
         $this->publish($files);
         $cleanupFailures = [];
@@ -500,11 +610,28 @@ TYPESCRIPT;
     }
 
     private function poPath(string $locale): string {
-        return rtrim($this->config->languageDirectory, '/\\') . '/' . $locale . '/LC_MESSAGES/' . $this->config->domain . '.po';
+        return $this->localePath($locale, 'po');
     }
 
     private function moPath(string $locale): string {
-        return rtrim($this->config->languageDirectory, '/\\') . '/' . $locale . '/LC_MESSAGES/' . $this->config->domain . '.mo';
+        return $this->localePath($locale, 'mo');
+    }
+
+    private function localePath(string $locale, string $extension): string {
+        return rtrim($this->config->languageDirectory, '/\\') . '/' . $locale . '/LC_MESSAGES/' . $this->config->domain . '.' . $extension;
+    }
+
+    /** @return list<string> Locales with a PO file of the domain, sorted. */
+    private function preparedLocales(): array {
+        $locales = [];
+        foreach (glob(rtrim($this->config->languageDirectory, '/\\') . '/*/LC_MESSAGES/' . $this->config->domain . '.po') ?: [] as $path) {
+            $locale = basename(dirname($path, 2));
+            if (CatalogConfig::isLocale($locale)) {
+                $locales[] = $locale;
+            }
+        }
+        sort($locales, SORT_STRING);
+        return $locales;
     }
 
     private function relativePath(string $path): string {

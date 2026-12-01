@@ -540,6 +540,7 @@ NEON);
             $directory . '/catalog.build.json',
             $directory . '/texts/shop.ts',
             $this->temporaryDirectory . '/languages/en_US/LC_MESSAGES/library.mo',
+            $this->temporaryDirectory . '/languages/en_US/LC_MESSAGES/library.php',
             $this->temporaryDirectory . '/languages/en_US/LC_MESSAGES/library.po',
             $config->potFile,
         ];
@@ -640,9 +641,9 @@ NEON);
         $this->writeSource('shelf.neon', "shelf:\n    books:\n        one: '%{count} book'\n        plural: '%{count} books'\n");
         $po = Translations::create('library', 'cs_CZ');
         $po->getHeaders()->set('Last-Translator', 'Reader');
-        $po->getHeaders()->setPluralForm(4, '(n == 1) ? 0 : (n == 2) ? 1 : (n == 3) ? 2 : 3');
+        $po->getHeaders()->setPluralForm(3, '(n==1) ? 0 : (n>=2 && n<=4) ? 1 : 2');
         $entry = Translation::create('shelf.books', '%{count} book');
-        $entry->setPlural('%{count} books')->translate('%{count} kniha')->translatePlural('%{count} knihy', '%{count} knih', '%{count} svazků');
+        $entry->setPlural('%{count} books')->translate('%{count} kniha')->translatePlural('%{count} knihy', '%{count} knih');
         $entry->getComments()->add('Reviewed by a librarian.');
         $po->add($entry);
         $this->writePo('cs_CZ', $po);
@@ -651,12 +652,32 @@ NEON);
         $translation = $merged->find('shelf.books', '%{count} book');
         self::assertNotNull($translation);
         self::assertSame('%{count} kniha', $translation->getTranslation());
-        self::assertSame(['%{count} knihy', '%{count} knih', '%{count} svazků'], $translation->getPluralTranslations());
+        self::assertSame(['%{count} knihy', '%{count} knih'], $translation->getPluralTranslations());
         self::assertSame(['Reviewed by a librarian.'], $translation->getComments()->toArray());
         self::assertSame('Reader', $merged->getHeaders()->get('Last-Translator'));
-        self::assertSame(4, $merged->getHeaders()->getPluralForm()[0] ?? null);
+        self::assertSame([3, '(n==1) ? 0 : (n>=2 && n<=4) ? 1 : 2'], $merged->getHeaders()->getPluralForm());
         $compiled = (new MoLoader())->loadFile($this->localePath('cs_CZ', 'mo'));
-        self::assertSame(['%{count} knihy', '%{count} knih', '%{count} svazků'], $compiled->find('shelf.books', '%{count} book')?->getPluralTranslations());
+        self::assertSame(['%{count} knihy', '%{count} knih'], $compiled->find('shelf.books', '%{count} book')?->getPluralTranslations());
+    }
+
+    public function test_a_plural_count_other_than_cldr_fails_without_publishing_because_the_php_driver_could_not_follow_it(): void {
+        $this->writeSource('shelf.neon', "shelf:\n    books:\n        one: '%{count} book'\n        plural: '%{count} books'\n");
+        $this->compiler($this->config())->compile();
+        $po = Translations::create('library', 'cs_CZ');
+        $po->getHeaders()->setPluralForm(4, '(n == 1) ? 0 : (n == 2) ? 1 : (n == 3) ? 2 : 3');
+        $entry = Translation::create('shelf.books', '%{count} book');
+        $entry->setPlural('%{count} books')->translate('%{count} kniha')->translatePlural('%{count} knihy', '%{count} knih', '%{count} svazků');
+        $po->add($entry);
+        $this->writePo('cs_CZ', $po);
+        $before = $this->artifactBytes();
+
+        try {
+            $this->compiler($this->config(['en_US', 'cs_CZ']))->compile();
+            self::fail('A plural count the PHP catalog cannot express must prevent publication.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('cs_CZ: the catalog declares 4 plural forms, CLDR (gettext/languages) has 3.', $exception->getMessage());
+            self::assertSame($before, $this->artifactBytes());
+        }
     }
 
     public function test_failed_validation_preserves_all_existing_po_and_generated_outputs_then_recovers(): void {

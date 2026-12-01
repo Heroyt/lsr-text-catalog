@@ -37,18 +37,19 @@
     "phpstan/phpstan": "^2.0",
     "phpunit/phpunit": "^13",
     "symfony/console": "^7.4 || ^8.0",
-    "lsr/translations": "^0.1",
+    "lsr/translations": "^0.2",
     "orchestra/testbench": "^10.0 || ^11.0"
   },
   "suggest": {
-    "lsr/translations": "^0.1 for the optional TextTranslator adapter (native gettext, requires ext-gettext).",
+    "lsr/translations": "^0.2 for the optional TextTranslator adapter (native or php driver) and the PHP catalogs of the compiled domain.",
     "laravel/framework": "^12.0 || ^13.0 for the optional Laravel service provider.",
     "nette/di": "^3.2 for the optional TextCatalogExtension.",
     "symfony/console": "^7.4 || ^8.0 for the optional catalog compilation command.",
     "lsr/console": "^0.2 for command discovery in LSR applications."
   },
   "conflict": {
-    "laravel/framework": "<12.0"
+    "laravel/framework": "<12.0",
+    "lsr/translations": "<0.2"
   },
   "scripts": {
     "cs:fix": "./vendor/bin/php-cs-fixer fix --config=.php-cs-fixer.php",

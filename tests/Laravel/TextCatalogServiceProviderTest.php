@@ -6,6 +6,8 @@ namespace Tests\Laravel;
 
 use FilesystemIterator;
 use Gettext\Generator\MoGenerator;
+use Gettext\Generator\PoGenerator;
+use Gettext\Loader\PoLoader;
 use Gettext\Translation;
 use Gettext\Translations;
 use Illuminate\Config\Repository;
@@ -15,6 +17,8 @@ use Illuminate\Support\Facades\Blade;
 use Lsr\TextCatalog\Laravel\TextCatalogServiceProvider;
 use Lsr\TextCatalog\Translation\TextTranslator;
 use Lsr\Translations\Laravel\TranslationsServiceProvider;
+use Lsr\Translations\MessageTranslator;
+use Lsr\Translations\Php\PhpTranslator;
 use Orchestra\Testbench\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -111,6 +115,40 @@ NEON);
         $app->setLocale('cs');
         self::assertSame('Ahoj Ada', $translator->langText('example.title', format: ['name' => 'Ada']));
         self::assertSame('3 položky', $translator->langText('example.count.one', 'example.count.plural', 3, ['count' => 3]));
+        self::assertSame(
+            'Ahoj &lt;i&gt;Ada&lt;/i&gt; | <em>Ada</em>',
+            Blade::render(
+                "@langText('example.title', format: ['name' => \$name]) | @langHtmlText('example.rich', ['name' => \$name])",
+                ['name' => '<i>Ada</i>'],
+            ),
+        );
+    }
+
+    public function test_php_driver_serves_a_locale_prepared_with_locale_add_and_compiled_by_artisan(): void {
+        $app = $this->application();
+        $config = $app->make(Repository::class);
+        $config->set('lsr-translations.driver', 'php');
+        $config->set('text-catalog.locales', ['en_US', 'cs_CZ']);
+        $kernel = $app->make(Kernel::class);
+
+        self::assertSame(0, $kernel->call('texts:locale:add', ['locale' => 'cs_CZ']));
+        self::assertSame(1, $kernel->call('texts:cache:compile', ['--check' => true]));
+        $path = $this->directory . '/languages/cs_CZ/LC_MESSAGES/' . $this->domain . '.po';
+        $po = new PoLoader()->loadFile($path);
+        $po->find('example.title', 'Welcome %{name}')?->translate('Ahoj %{name}');
+        $po->find('example.count', '%{count} item')?->translate('%{count} položka')->translatePlural('%{count} položky', '%{count} položek');
+        $po->find('example.rich', '<strong>%{name}</strong>')?->translate('<em>%{name}</em>');
+        new PoGenerator()->generateFile($po, $path);
+        self::assertSame(0, $kernel->call('texts:status'));
+        self::assertMatchesRegularExpression('/cs_CZ\s+\|\s+yes\s+\|\s+3\s+\|\s+3\s+/', $kernel->output());
+        self::assertSame(0, $kernel->call('texts:cache:compile'));
+
+        self::assertInstanceOf(PhpTranslator::class, $app->make(MessageTranslator::class));
+        $translator = $app->make(TextTranslator::class);
+        self::assertSame('Welcome Ada', $translator->langText('example.title', format: ['name' => 'Ada']));
+        $app->setLocale('cs');
+        self::assertSame('Ahoj Ada', $translator->langText('example.title', format: ['name' => 'Ada']));
+        self::assertSame('5 položek', $translator->langText('example.count.one', 'example.count.plural', 5, ['count' => 5]));
         self::assertSame(
             'Ahoj &lt;i&gt;Ada&lt;/i&gt; | <em>Ada</em>',
             Blade::render(

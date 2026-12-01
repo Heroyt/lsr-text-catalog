@@ -6,7 +6,9 @@ namespace Lsr\TextCatalog\Di;
 
 use LogicException;
 use Lsr\TextCatalog\CatalogConfig;
+use Lsr\TextCatalog\Console\AddTextCatalogLocaleCommand;
 use Lsr\TextCatalog\Console\CompileTextCatalogCommand;
+use Lsr\TextCatalog\Console\TextCatalogStatusCommand;
 use Lsr\TextCatalog\TextCatalog;
 use Lsr\TextCatalog\TextCatalogCompiler;
 use Lsr\TextCatalog\TextCatalogLoader;
@@ -91,6 +93,10 @@ final class TextCatalogExtension extends CompilerExtension
             }
             $builder->addDefinition($this->prefix('command'))
                 ->setFactory(CompileTextCatalogCommand::class, ['@' . $this->prefix('compiler')]);
+            $builder->addDefinition($this->prefix('localeCommand'))
+                ->setFactory(AddTextCatalogLocaleCommand::class, ['@' . $this->prefix('compiler')]);
+            $builder->addDefinition($this->prefix('statusCommand'))
+                ->setFactory(TextCatalogStatusCommand::class, ['@' . $this->prefix('compiler')]);
         }
 
         if ($config->translator) {
