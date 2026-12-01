@@ -14,6 +14,8 @@ composer require lsr/text-catalog
 
 The standard Packagist installation needs no custom Composer repository. To use the optional Vue/Vite integration, install the independently versioned [`lsr-text-catalog`](https://www.npmjs.com/package/lsr-text-catalog) npm package as well.
 
+**Upgrading to 0.4:** with `lsr/translations` installed (now `^0.2`; `<0.2` conflicts), every compile also writes `<languageDirectory>/<locale>/LC_MESSAGES/<domain>.php`, the catalog of the `php` driver; ignore it like the MO files. A target PO whose `Plural-Forms` declares another number of forms than CLDR now fails compilation, because the `php` driver could not follow it. In Laravel, `TextTranslator` is a scoped binding.
+
 **Upgrading to 0.3:** frontend artifacts move to format 2 (per-group/per-locale lazy modules), readable only by `lsr-text-catalog` npm `0.2`. Upgrade both packages together and regenerate; PHP-only consumers are unaffected. Application steps are in the npm package's [upgrade guide](https://github.com/Heroyt/lsr-text-catalog-js#upgrading-from-01-artifact-format-1).
 
 ## Requirements
@@ -22,7 +24,7 @@ The standard Packagist installation needs no custom Composer repository. To use 
 - No mandatory LSR framework, container, native gettext, Node, Vue, Redis, or application bootstrap dependency.
 - Optional DI: install `nette/di ^3.2`.
 - Optional command: install `symfony/console ^7.4 || ^8.0`; `lsr/console ^0.2` can discover the registered service.
-- Optional translation adapter: install [`lsr/translations ^0.1`](https://github.com/Heroyt/lsr-translations) (requires `ext-gettext`); the application, its framework adapter or `lsr/translations` configures locale, domain binding and encoding.
+- Optional translation adapter: install [`lsr/translations ^0.2`](https://github.com/Heroyt/lsr-translations) with its `native` (`ext-gettext`) or `php` driver; the application, its framework adapter or `lsr/translations` configures locale, domain binding and encoding.
 - Optional Laravel integration: `laravel/framework ^12.0 || ^13.0`; older Laravel versions conflict.
 
 For local package development, use a Composer `path` repository with `options.symlink: true` and an explicit development version constraint. Consumer applications should normally use released packages rather than local links.
@@ -70,9 +72,11 @@ Keys combine the relative directory/file namespace with nested NEON keys. Direct
 
 `TextCatalogDefinition` exposes `texts`, `htmlKeys`, `plurals`, and `sourceFiles`. `TextCatalog` exposes source lookup and HTML membership; it never translates, interpolates, checks freshness, or compiles during lookup. It memoizes the selected definition. Compiled PHP caches are trusted executable build output. Compile during deployment, and restart/reset application-owned service lifetimes as needed when replacing a catalog.
 
-`CompilationResult` contains the definition and, when frontend generation is enabled, the generation digest and manifest path, plus `staleCleanupFailures` (a list of stale `texts/*.ts` paths that could not be removed; empty by default). Compilation maintains POT/PO catalogs and emits MO, PHP cache, and optional frontend artifacts. Translation contexts are semantic keys; plural contexts are the parent key. Existing translator content is merged rather than replaced with empty translations. Every configured locale must have complete, non-fuzzy active translations, including all required plural forms, and each translation must preserve the source placeholder set. The source locale is populated from canonical NEON copy.
+`CompilationResult` contains the definition and, when frontend generation is enabled, the generation digest and manifest path, plus `staleCleanupFailures` (a list of stale `texts/*.ts` paths that could not be removed; empty by default). Compilation maintains POT/PO catalogs and emits MO, PHP cache, and optional frontend artifacts. With `lsr/translations ^0.2` installed it also emits each locale's PHP catalog (`<domain>.php` next to `<domain>.mo`) for the `php` driver; its plural rule comes from CLDR, so a PO whose `Plural-Forms` count differs from CLDR fails compilation. Translation contexts are semantic keys; plural contexts are the parent key. Existing translator content is merged rather than replaced with empty translations. Every configured locale must have complete, non-fuzzy active translations, including all required plural forms, and each translation must preserve the source placeholder set. The source locale is populated from canonical NEON copy.
 
-Bootstrap with only the source locale to generate the POT, then prepare complete translator-owned target PO files before adding their locales to `locales`. Missing or fuzzy translations, missing plural forms and placeholder mismatches fail compilation before any outputs are published; a failed compile does not publish a starter target PO.
+Bootstrap with only the source locale to generate the POT. Prepare a target locale with `addLocale('cs_CZ')` (`texts:locale:add cs_CZ`): it writes `<locale>/LC_MESSAGES/<domain>.po` with every current entry untranslated and the CLDR `Plural-Forms`, and refuses to overwrite an existing PO or to create the source locale's. Translate it, follow progress with `statistics()` (`texts:status`), then add the locale to `locales`. Missing or fuzzy translations, missing plural forms and placeholder mismatches fail compilation before any outputs are published; a failed compile does not publish a starter target PO.
+
+`check()` (`texts:cache:compile --check`) runs the whole compilation and validation in memory and writes nothing, not even the lock file; its result has `published: false` and lists in `outdatedFiles` the outputs whose bytes differ from disk, for example committed PO files that a compile would rewrite. `statistics()` returns one `LocaleStatistics` per configured locale and per prepared locale (a PO file of the domain whose locale is not in `locales` yet): active entries, translated, fuzzy, missing and obsolete counts, and `completion()` in percent.
 
 All content is validated and rendered before publication. Outputs are staged, the manifest is replaced last, and handled publication failures restore replaced outputs. Do not treat this as a distributed transaction across processes or machines; npm validates artifact digests and rejects an incomplete generation.
 
@@ -115,9 +119,9 @@ textCatalog:
     sanitizer: @htmlSanitizer
 ```
 
-The extension registers the same config, loader, lookup and compiler services. `command: true` adds `Lsr\TextCatalog\Console\CompileTextCatalogCommand`, named **`texts:cache:compile`**. Register it with Symfony Console directly or let `lsr/console` discover it in the consumer container. The consumer owns its actual `bin/console`; the package does not bootstrap an application. Command descriptions and diagnostics require no catalog keys. Compilation errors produce a failure exit status.
+The extension registers the same config, loader, lookup and compiler services. `command: true` adds the commands **`texts:cache:compile`** (`CompileTextCatalogCommand`, with `--check`), **`texts:locale:add <locale>`** (`AddTextCatalogLocaleCommand`) and **`texts:status`** (`TextCatalogStatusCommand`). Register them with Symfony Console directly or let `lsr/console` discover them in the consumer container. The consumer owns its actual `bin/console`; the package does not bootstrap an application. Command descriptions and diagnostics require no catalog keys. Compilation errors produce a failure exit status.
 
-`translator: true` (requires `lsr/translations`) registers `TextTranslator` as `textCatalog.translator`. It uses the container's `Lsr\Translations\MessageTranslator` service when one exists and otherwise registers a native `GettextTranslator` as `textCatalog.messageTranslator`. `sanitizer` is an optional service reference or statement for the HTML sanitizer. In LSR applications, add the catalog domain to Core's `translations.domains` and keep `languageDirectory` equal to `LANGUAGE_DIR` so Core binds the domain whenever it switches the language.
+`translator: true` (requires `lsr/translations`) registers `TextTranslator` as `textCatalog.translator`. It uses the container's `Lsr\Translations\MessageTranslator` service when one exists and otherwise registers a native `GettextTranslator` as `textCatalog.messageTranslator`. `sanitizer` is an optional service reference or statement for the HTML sanitizer. In LSR applications, add the catalog domain to Core's `translations.domains` and keep `languageDirectory` equal to `LANGUAGE_DIR` so Core binds the domain whenever it switches the language. Core translates with the native driver.
 
 ## Translation and HTML
 
@@ -138,11 +142,9 @@ $count = $translator->langText(
 $html = $translator->langHtmlText('example.rich', ['name' => $untrustedName]);
 ```
 
-The semantic key is the gettext context; plural keys use their parent key. The native translator reads the process locale: select it with `Lsr\Translations\Localization`, a framework adapter, or the application's own `setlocale`/`bindtextdomain` setup, and bind the catalog domain to `languageDirectory`. Named `%{name}` interpolation and numeric `sprintf` arguments are supported; mixed numeric/named argument sets are rejected. Plain strings remain unescaped data: use the consumer's normal escaped rendering.
+The semantic key is the gettext context; plural keys use their parent key. The translator reads the active locale of its driver: select it with `Lsr\Translations\Localization` or a framework adapter, and bind the catalog domain to `languageDirectory` in the driver's environment (`GettextEnvironment` or `PhpCatalogEnvironment`, both have `withDomain()`). Named `%{name}` interpolation and numeric `sprintf` arguments are supported; mixed numeric/named argument sets are rejected. Plain strings remain unescaped data: use the consumer's normal escaped rendering.
 
-HTML eligibility is checked, translation/interpolation runs, and **then** the application sanitizer processes the final output. Missing sanitizer rejects HTML calls. Source HTML validation is not a replacement for output sanitization. The package supplies no no-op sanitizer or application-specific policy. Native gettext locale/domain state is process-global: long-running applications must serialize/reset it appropriately; constructing this adapter does not isolate concurrent native locale changes.
-
-Verify native locale reset on the deployment platform. On the macOS verification host, changing `setlocale` and environment variables alone retained a cached translation; explicitly re-selecting the default `textdomain` invalidated that native cache in the sequential-request smoke check. `lsr/translations` does this on every locale switch; it is still not a per-request isolation guarantee for concurrent requests in one process. Use isolated workers when native global state cannot be reset safely.
+HTML eligibility is checked, translation/interpolation runs, and **then** the application sanitizer processes the final output. Missing sanitizer rejects HTML calls. Source HTML validation is not a replacement for output sanitization. The package supplies no no-op sanitizer or application-specific policy. Native gettext locale/domain state is process-global: long-running applications must serialize/reset it appropriately, and threaded runtimes need the `php` driver, whose locale lives in a per-request `PhpCatalogEnvironment`.
 
 ## Laravel
 
@@ -164,15 +166,18 @@ php artisan vendor:publish --tag=text-catalog-config
 | `use_compiled_cache` | `true` |
 | `sanitizer` | `null`, or a container-resolvable callable class/binding |
 
-The provider registers the catalog services and the Artisan command:
+The provider registers the catalog services and the Artisan commands:
 
 ```sh
-php artisan texts:cache:compile
+php artisan texts:cache:compile           # compile and publish
+php artisan texts:cache:compile --check   # CI: validate, write nothing
+php artisan texts:locale:add de_DE        # prepare a new locale's PO
+php artisan texts:status                  # completeness per locale
 ```
 
 Compile during the build or deployment pipeline, not during requests. A Vite `compile()` callback can run `php artisan texts:cache:compile`.
 
-With `lsr/translations` installed (its provider mirrors Laravel's locale into gettext), the provider also binds `TextTranslator`, binds the catalog domain to `language_directory` on every locale switch, and adds Blade directives:
+With `lsr/translations` installed (its provider mirrors Laravel's locale into the configured driver), the provider also binds `TextTranslator` (scoped, like the translator it wraps), binds the catalog domain to `language_directory` in the environment of the configured driver (`GettextEnvironment` under `native`, `PhpCatalogEnvironment` under `php`), and adds Blade directives:
 
 ```blade
 <h1>@langText('example.title', format: ['name' => $user->name])</h1>
