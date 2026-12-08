@@ -6,6 +6,7 @@ namespace Lsr\TextCatalog;
 
 use RuntimeException;
 
+/** @phpstan-import-type PluralForms from TextCatalogDefinition */
 final class TextCatalog
 {
     private ?TextCatalogDefinition $definition = null;
@@ -70,22 +71,17 @@ final class TextCatalog
         }
 
         foreach ($cache['plurals'] as $context => $forms) {
-            if ( ! is_string($context) || $context === '' || ! is_array($forms)) {
+            if ( ! is_string($context) || $context === '' || ! is_array($forms) || ! isset($forms['one'], $forms['plural'])) {
                 throw new RuntimeException('Compiled text catalog cache contains an invalid plural entry: ' . $this->cacheFile);
             }
-            $one = $forms['one'] ?? null;
-            $plural = $forms['plural'] ?? null;
-            if (
-                ! is_string($one)
-                || $one === ''
-                || ! isset($cache['texts'][$one])
-                || $one !== $context . '.one'
-                || ! is_string($plural)
-                || $plural === ''
-                || ! isset($cache['texts'][$plural])
-                || $plural !== $context . '.plural'
-            ) {
-                throw new RuntimeException('Compiled text catalog cache contains an invalid plural entry: ' . $this->cacheFile);
+            foreach ($forms as $form => $key) {
+                if (
+                    ! in_array($form, TextCatalogDefinition::PLURAL_FORMS, true)
+                    || $key !== $context . '.' . $form
+                    || ! isset($cache['texts'][$key])
+                ) {
+                    throw new RuntimeException('Compiled text catalog cache contains an invalid plural entry: ' . $this->cacheFile);
+                }
             }
         }
 
@@ -93,7 +89,7 @@ final class TextCatalog
         $texts = $cache['texts'];
         /** @var array<non-empty-string, true> $htmlKeys */
         $htmlKeys = $cache['htmlKeys'];
-        /** @var array<non-empty-string, array{one: non-empty-string, plural: non-empty-string}> $plurals */
+        /** @var array<non-empty-string, PluralForms> $plurals */
         $plurals = $cache['plurals'];
 
         return new TextCatalogDefinition($texts, $htmlKeys, $plurals, []);

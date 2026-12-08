@@ -6,12 +6,21 @@ namespace Lsr\TextCatalog;
 
 use OutOfBoundsException;
 
+/**
+ * @phpstan-type PluralForms array{zero?: non-empty-string, one: non-empty-string, two?: non-empty-string, few?: non-empty-string, many?: non-empty-string, plural: non-empty-string}
+ */
 final readonly class TextCatalogDefinition
 {
     /**
+     * Leaves of a plural group in CLDR order. `plural` is the CLDR `other` category and the gettext msgid_plural;
+     * `one` and `plural` are required, the others are optional.
+     */
+    public const array PLURAL_FORMS = ['zero', 'one', 'two', 'few', 'many', 'plural'];
+
+    /**
      * @param array<non-empty-string, non-empty-string> $texts
      * @param array<non-empty-string, true> $htmlKeys
-     * @param array<non-empty-string, array{one: non-empty-string, plural: non-empty-string}> $plurals
+     * @param array<non-empty-string, PluralForms> $plurals Text keys of each plural group's forms, by form.
      * @param array<non-empty-string, non-empty-string> $sourceFiles
      */
     public function __construct(

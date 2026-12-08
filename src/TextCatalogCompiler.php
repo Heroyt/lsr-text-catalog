@@ -7,6 +7,9 @@ namespace Lsr\TextCatalog;
 use DirectoryIterator;
 use Gettext\Generator\MoGenerator;
 use Gettext\Generator\PoGenerator;
+use Gettext\Headers;
+use Gettext\Languages\Category;
+use Gettext\Languages\Language;
 use Gettext\Loader\PoLoader;
 use Gettext\Translation;
 use Gettext\Translations;
@@ -16,6 +19,7 @@ use stdClass;
 use Throwable;
 use UnexpectedValueException;
 
+/** @phpstan-import-type PluralForms from TextCatalogDefinition */
 final readonly class TextCatalogCompiler
 {
     public function __construct(
@@ -72,7 +76,8 @@ final readonly class TextCatalogCompiler
      * @return list<LocaleStatistics>
      */
     public function statistics(): array {
-        $template = $this->compilePot($this->loader->load());
+        $definition = $this->loader->load();
+        $template = $this->compilePot($definition);
         $locales = $this->config->locales;
         foreach ($this->preparedLocales() as $locale) {
             if ( ! in_array($locale, $locales, true)) {
@@ -81,7 +86,7 @@ final readonly class TextCatalogCompiler
         }
         $statistics = [];
         foreach ($locales as $locale) {
-            $translations = $this->updateLocale($template, $locale, $locale === $this->config->sourceLocale);
+            $translations = $this->updateLocale($definition, $template, $locale);
             $pluralCount = $this->pluralCount($translations);
             $counts = ['total' => 0, 'translated' => 0, 'fuzzy' => 0, 'missing' => 0, 'obsolete' => 0];
             foreach ($translations as $translation) {
@@ -142,9 +147,10 @@ final readonly class TextCatalogCompiler
     private function build(bool $publish): CompilationResult {
         $definition = $this->loader->load();
         $template = $this->compilePot($definition);
+        $missingPluralForms = $this->missingSourcePluralForms($definition);
         $translations = [];
         foreach ($this->config->locales as $locale) {
-            $translations[$locale] = $this->updateLocale($template, $locale, $locale === $this->config->sourceLocale);
+            $translations[$locale] = $this->updateLocale($definition, $template, $locale);
             $this->validateLocale($translations[$locale], $locale);
         }
 
@@ -232,7 +238,14 @@ final readonly class TextCatalogCompiler
                     $outdated[] = $path;
                 }
             }
-            return new CompilationResult($definition, $generation, $manifestFile, published: false, outdatedFiles: $outdated);
+            return new CompilationResult(
+                $definition,
+                $generation,
+                $manifestFile,
+                published: false,
+                outdatedFiles: $outdated,
+                missingPluralForms: $missingPluralForms,
+            );
         }
         $this->publish($files);
         $cleanupFailures = [];
@@ -242,7 +255,7 @@ final readonly class TextCatalogCompiler
             $cleanupFailures = $this->removeStaleTexts($textsDirectory, $generatedTexts);
         }
 
-        return new CompilationResult($definition, $generation, $manifestFile, $cleanupFailures);
+        return new CompilationResult($definition, $generation, $manifestFile, $cleanupFailures, missingPluralForms: $missingPluralForms);
     }
 
     private function compilePot(TextCatalogDefinition $definition): Translations {
@@ -251,13 +264,13 @@ final readonly class TextCatalogCompiler
         $pluralChildKeys = [];
         foreach ($definition->plurals as $context => $keys) {
             $oneKey = $keys['one'];
-            $pluralKey = $keys['plural'];
             $translation = Translation::create($context, $definition->text($oneKey));
-            $translation->setPlural($definition->text($pluralKey));
+            $translation->setPlural($definition->text($keys['plural']));
             $translation->getReferences()->add($this->relativePath($definition->sourceFiles[$oneKey]));
             $template->add($translation);
-            $pluralChildKeys[$oneKey] = true;
-            $pluralChildKeys[$pluralKey] = true;
+            foreach ($keys as $formKey) {
+                $pluralChildKeys[$formKey] = true;
+            }
         }
         foreach ($definition->texts as $key => $text) {
             if (isset($pluralChildKeys[$key])) {
@@ -278,17 +291,87 @@ final readonly class TextCatalogCompiler
      * modifier (`sr@latin`, `de_DE.UTF-8`): plural rules come from the base language, the header keeps the full locale.
      */
     private function createLocaleTranslations(string $locale): Translations {
-        $base = preg_replace('/[.@].*$/D', '', $locale) ?? $locale;
-        $translations = Translations::create($this->config->domain, $base);
+        $translations = Translations::create($this->config->domain, $this->baseLanguage($locale));
         $translations->getHeaders()->setLanguage($locale);
         return $translations;
     }
 
-    private function updateLocale(Translations $template, string $locale, bool $sourceLocale): Translations {
+    private function baseLanguage(string $locale): string {
+        return preg_replace('/[.@].*$/D', '', $locale) ?? $locale;
+    }
+
+    /**
+     * @return non-empty-list<string> CLDR plural categories of a locale in msgstr index order, matching the
+     *     Plural-Forms rule that {@see createLocaleTranslations()} declares.
+     */
+    private function pluralCategories(string $locale): array {
+        $language = Language::getById($this->baseLanguage($locale));
+        $categories = $language === null
+            ? []
+            : array_values(array_map(static fn (Category $category): string => $category->id, $language->categories));
+        if ($categories === []) {
+            throw new RuntimeException($locale . ': no CLDR plural rule is known for this locale.');
+        }
+        return $categories;
+    }
+
+    /**
+     * Forms that the source locale's plural rule selects but a plural group does not declare; they fall back to
+     * `plural`. A declared form that the rule never selects is an error.
+     *
+     * @return array<non-empty-string, non-empty-list<string>> Missing CLDR categories by plural context.
+     */
+    private function missingSourcePluralForms(TextCatalogDefinition $definition): array {
+        $locale = $this->config->sourceLocale;
+        $categories = $this->pluralCategories($locale);
+        $missing = [];
+        foreach ($definition->plurals as $context => $forms) {
+            foreach (array_keys($forms) as $form) {
+                if ($form !== 'one' && $form !== 'plural' && ! in_array($form, $categories, true)) {
+                    throw new RuntimeException(sprintf(
+                        '%s: plural entry "%s" declares the %s form, which the source locale never uses (its forms: %s).',
+                        $locale,
+                        $context,
+                        $form,
+                        implode(', ', array_map(static fn (string $category): string => $category === 'other' ? 'plural' : $category, $categories)),
+                    ));
+                }
+            }
+            $gaps = array_values(array_filter(
+                $categories,
+                static fn (string $category): bool => $category !== 'other' && ! isset($forms[$category]),
+            ));
+            if ($gaps !== []) {
+                $missing[$context] = $gaps;
+            }
+        }
+        return $missing;
+    }
+
+    /**
+     * @param PluralForms $forms
+     * @param non-empty-list<string> $categories
+     * @return non-empty-list<string> msgstr[0..n-1] of a plural group in the source locale; a category without its
+     *     own form uses `plural` (the CLDR `other` category).
+     */
+    private function sourcePluralTexts(TextCatalogDefinition $definition, array $forms, array $categories): array {
+        return array_map(
+            static fn (string $category): string => $definition->text($forms[$category === 'other' ? 'plural' : $category] ?? $forms['plural']),
+            $categories,
+        );
+    }
+
+    private function updateLocale(TextCatalogDefinition $definition, Translations $template, string $locale): Translations {
+        $sourceLocale = $locale === $this->config->sourceLocale;
+        $categories = null;
         $path = $this->poPath($locale);
         $existing = is_file($path) ? (new PoLoader())->loadFile($path) : $this->createLocaleTranslations($locale);
         $updated = $this->createLocaleTranslations($locale);
         foreach ($existing->getHeaders() as $name => $value) {
+            // The source PO is generated: its msgstr order follows the CLDR Plural-Forms of createLocaleTranslations().
+            if ($sourceLocale && strcasecmp((string) $name, Headers::HEADER_PLURAL) === 0) {
+                continue;
+            }
             $updated->getHeaders()->set((string) $name, (string) $value);
         }
         $updated->setDomain($this->config->domain);
@@ -330,9 +413,13 @@ final readonly class TextCatalogCompiler
             $previous = $activeByContext[$context] ?? $obsoleteByContext[$context] ?? null;
             $revived = ! isset($activeByContext[$context]) && isset($obsoleteByContext[$context]);
             if ($sourceLocale) {
-                $translation->translate($source->getOriginal());
-                if ($source->getPlural() !== null) {
-                    $translation->translatePlural(...array_fill(0, $this->pluralCount($updated) - 1, $source->getPlural()));
+                if ($source->getPlural() === null) {
+                    $translation->translate($source->getOriginal());
+                } else {
+                    $categories ??= $this->pluralCategories($locale);
+                    $forms = $this->sourcePluralTexts($definition, $definition->plurals[$context], $categories);
+                    $translation->translate(array_shift($forms));
+                    $translation->translatePlural(...$forms);
                 }
             } elseif ($previous !== null) {
                 $translation->translate($previous->getTranslation() ?? '');
@@ -432,7 +519,7 @@ final readonly class TextCatalogCompiler
         }
         ksort($groupTexts, SORT_STRING);
 
-        // The source locale ships no translations: the gettext msgid already is the source text.
+        // The source locale ships no translation modules: the gettext msgid already is the source text.
         /** @var array<string, array<string, array<string, array<string, string|list<string>>>>> $groupMessages */
         $groupMessages = [];
         foreach ($translations as $locale => $localeTranslations) {
@@ -442,22 +529,27 @@ final readonly class TextCatalogCompiler
             foreach (array_keys($groupTexts) as $group) {
                 $groupMessages[$group][$locale] = [];
             }
-            foreach ($localeTranslations as $translation) {
-                if ( ! $translation instanceof Translation) {
-                    throw new RuntimeException('Text catalog contains an invalid translation.');
-                }
-                if ($translation->isDisabled()) {
-                    continue;
-                }
-                $context = $translation->getContext();
-                if ($context === null) {
-                    throw new RuntimeException('Text catalog translation has no semantic context.');
-                }
-                $translated = $translation->getPlural() === null
+            $pluralCount = $this->pluralCount($localeTranslations);
+            foreach ($this->activeTranslations($localeTranslations) as $context => $translation) {
+                $groupMessages[$this->group($context)][$locale][$translation->getOriginal()][$context] = $translation->getPlural() === null
                     ? ($translation->getTranslation() ?? '')
-                    : array_merge([$translation->getTranslation() ?? ''], $translation->getPluralTranslations($this->pluralCount($localeTranslations) - 1));
-                $groupMessages[$this->group($context)][$locale][$translation->getOriginal()][$context] = $translated;
+                    : $this->pluralMessages($translation, $pluralCount);
             }
+        }
+        // gettext falls back to `n == 1 ? msgid : msgid_plural` without a translation. A source locale with other plural
+        // categories also ships its plural msgstr arrays, so the frontend selects the same forms as the PO.
+        /** @var array<string, array<string, list<string>>>|null $sourcePlurals */
+        $sourcePlurals = null;
+        if ($this->pluralCategories($this->config->sourceLocale) !== ['one', 'other']) {
+            $sourcePlurals = [];
+            $sourceTranslations = $translations[$this->config->sourceLocale];
+            $pluralCount = $this->pluralCount($sourceTranslations);
+            foreach ($this->activeTranslations($sourceTranslations) as $context => $translation) {
+                if ($translation->getPlural() !== null) {
+                    $sourcePlurals[$translation->getOriginal()][$context] = $this->pluralMessages($translation, $pluralCount);
+                }
+            }
+            ksort($sourcePlurals, SORT_STRING);
         }
 
         $groups = [];
@@ -492,16 +584,20 @@ final readonly class TextCatalogCompiler
         $localesJson = $this->json($this->config->locales);
         $runtimeCatalogGroups = $runtimeGroups === [] ? '{}' : "{\n" . implode('', $runtimeGroups) . '}';
         $compiledCatalogGroups = $compiledGroups === [] ? '{}' : "{\n" . implode('', $compiledGroups) . '}';
+        $messagesType = $sourcePlurals === null ? '' : 'CatalogMessages, ';
+        $sourcePluralsExport = $sourcePlurals === null
+            ? ''
+            : 'export const sourcePlurals = ' . $this->typeScriptValue((object) $sourcePlurals) . " satisfies CatalogMessages;\n";
 
         $compiled = <<<TYPESCRIPT
-import type { CompiledCatalogGroups } from 'lsr-text-catalog/types';
+import type { {$messagesType}CompiledCatalogGroups } from 'lsr-text-catalog/types';
 
 export type TextKey = {$textKeyType};
 export type HtmlTextKey = {$htmlTextKeyType};
 export type TextGroup = {$textGroupType};
 export const sourceLocale = {$sourceLocaleJson} as const;
 export const locales = {$localesJson} as const;
-export const catalogGroups = {$compiledCatalogGroups} satisfies CompiledCatalogGroups<TextGroup>;
+{$sourcePluralsExport}export const catalogGroups = {$compiledCatalogGroups} satisfies CompiledCatalogGroups<TextGroup>;
 
 // Authoring declaration: value uses must be expanded by the textCatalog Vite plugin.
 export declare function text(key: TextKey): string;
@@ -509,7 +605,7 @@ export declare function text(key: TextKey): string;
 TYPESCRIPT;
 
         $runtime = <<<TYPESCRIPT
-import type { RuntimeCatalogGroups } from 'lsr-text-catalog/types';
+import type { {$messagesType}RuntimeCatalogGroups } from 'lsr-text-catalog/types';
 
 export type TextKey = {$textKeyType};
 export type HtmlTextKey = {$htmlTextKeyType};
@@ -517,7 +613,7 @@ export type TextGroup = {$textGroupType};
 export const htmlTextKeys = {$htmlKeysJson} as readonly TextKey[];
 export const sourceLocale = {$sourceLocaleJson} as const;
 export const locales = {$localesJson} as const;
-export const catalogGroups = {$runtimeCatalogGroups} satisfies RuntimeCatalogGroups<TextGroup>;
+{$sourcePluralsExport}export const catalogGroups = {$runtimeCatalogGroups} satisfies RuntimeCatalogGroups<TextGroup>;
 
 TYPESCRIPT;
         return ['runtime' => $runtime, 'compiled' => $compiled, 'groups' => $groups];
@@ -607,6 +703,30 @@ TYPESCRIPT;
             throw new RuntimeException('Text catalog locale must declare valid Plural-Forms.');
         }
         return $pluralForm[0];
+    }
+
+    /**
+     * @return iterable<non-empty-string, Translation> Active translations by their semantic context.
+     */
+    private function activeTranslations(Translations $translations): iterable {
+        foreach ($translations as $translation) {
+            if ( ! $translation instanceof Translation) {
+                throw new RuntimeException('Text catalog contains an invalid translation.');
+            }
+            if ($translation->isDisabled()) {
+                continue;
+            }
+            $context = $translation->getContext();
+            if ($context === null || $context === '') {
+                throw new RuntimeException('Text catalog translation has no semantic context.');
+            }
+            yield $context => $translation;
+        }
+    }
+
+    /** @return list<string> msgstr[0..n-1] of a plural translation. */
+    private function pluralMessages(Translation $translation, int $pluralCount): array {
+        return [$translation->getTranslation() ?? '', ...array_values($translation->getPluralTranslations($pluralCount - 1))];
     }
 
     private function poPath(string $locale): string {

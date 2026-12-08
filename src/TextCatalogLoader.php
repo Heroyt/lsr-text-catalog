@@ -12,6 +12,7 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
 
+/** @phpstan-import-type PluralForms from TextCatalogDefinition */
 final readonly class TextCatalogLoader
 {
     private const array ENTITY_REPLACEMENTS = [
@@ -108,7 +109,7 @@ final readonly class TextCatalogLoader
      * @param non-empty-string $file
      * @param array<non-empty-string, non-empty-string> $texts
      * @param array<non-empty-string, true> $htmlKeys
-     * @param array<non-empty-string, array{one: non-empty-string, plural: non-empty-string}> $plurals
+     * @param array<non-empty-string, PluralForms> $plurals
      * @param array<non-empty-string, non-empty-string> $sourceFiles
      */
     private function flatten(
@@ -137,20 +138,11 @@ final readonly class TextCatalogLoader
             $this->addText($key, $node['html'], $file, true, $texts, $htmlKeys, $sourceFiles);
             return;
         }
-        if ($keys === ['one', 'plural']) {
-            if ( ! is_string($node['one']) || ! is_string($node['plural'])) {
-                throw new InvalidArgumentException($file . ': plural entry "' . $key . '" must contain string one and plural forms.');
-            }
-
-            $oneKey = $key . '.one';
-            $pluralKey = $key . '.plural';
-            $this->addText($oneKey, $node['one'], $file, false, $texts, $htmlKeys, $sourceFiles);
-            $this->addText($pluralKey, $node['plural'], $file, false, $texts, $htmlKeys, $sourceFiles);
-            $this->assertMatchingPlaceholders($key, $texts[$oneKey], $texts[$pluralKey], $file);
-            $plurals[$key] = ['one' => $oneKey, 'plural' => $pluralKey];
+        if (in_array('one', $keys, true) || in_array('plural', $keys, true)) {
+            $this->addPlural($node, $key, $file, $texts, $htmlKeys, $plurals, $sourceFiles);
             return;
         }
-        if (in_array('html', $keys, true) || in_array('one', $keys, true) || in_array('plural', $keys, true)) {
+        if (in_array('html', $keys, true)) {
             throw new InvalidArgumentException($file . ': "' . $key . '" uses an incomplete reserved entry shape.');
         }
 
@@ -160,6 +152,60 @@ final readonly class TextCatalogLoader
             }
             $this->flatten($value, $key . '.' . $segment, $file, $texts, $htmlKeys, $plurals, $sourceFiles);
         }
+    }
+
+    /**
+     * A mapping with a `one` or `plural` leaf is a plural group: `one` and `plural` (the CLDR `other` category and
+     * the gettext msgid_plural) are required, `zero`, `two`, `few` and `many` are optional.
+     *
+     * @param array<mixed> $node
+     * @param non-empty-string $key
+     * @param non-empty-string $file
+     * @param array<non-empty-string, non-empty-string> $texts
+     * @param array<non-empty-string, true> $htmlKeys
+     * @param array<non-empty-string, PluralForms> $plurals
+     * @param array<non-empty-string, non-empty-string> $sourceFiles
+     */
+    private function addPlural(
+        array $node,
+        string $key,
+        string $file,
+        array &$texts,
+        array &$htmlKeys,
+        array &$plurals,
+        array &$sourceFiles,
+    ): void {
+        if ( ! isset($node['one'], $node['plural'])) {
+            throw new InvalidArgumentException($file . ': plural entry "' . $key . '" must contain both one and plural forms.');
+        }
+        foreach (array_keys($node) as $form) {
+            if ( ! in_array($form, TextCatalogDefinition::PLURAL_FORMS, true)) {
+                throw new InvalidArgumentException(
+                    $file . ': plural entry "' . $key . '" contains "' . $form . '"; plural forms are zero, one, two, few, many and plural (CLDR "other").',
+                );
+            }
+        }
+        $forms = [];
+        foreach (TextCatalogDefinition::PLURAL_FORMS as $form) {
+            if ( ! array_key_exists($form, $node)) {
+                continue;
+            }
+            if ( ! is_string($node[$form])) {
+                throw new InvalidArgumentException($file . ': plural entry "' . $key . '" must contain string forms.');
+            }
+            $formKey = $key . '.' . $form;
+            $this->addText($formKey, $node[$form], $file, false, $texts, $htmlKeys, $sourceFiles);
+            $forms[$form] = $formKey;
+        }
+        $placeholders = $this->placeholders($texts[$key . '.one']);
+        foreach ($forms as $formKey) {
+            if ($this->placeholders($texts[$formKey]) !== $placeholders) {
+                throw new InvalidArgumentException(
+                    $file . ': plural entry "' . $key . '" must use identical placeholders in all its forms.',
+                );
+            }
+        }
+        $plurals[$key] = $forms;
     }
 
     /**
@@ -193,16 +239,6 @@ final readonly class TextCatalogLoader
 
         $texts[$key] = $text;
         $sourceFiles[$key] = $file;
-    }
-
-    private function assertMatchingPlaceholders(string $key, string $one, string $plural, string $file): void {
-        $onePlaceholders = $this->placeholders($one);
-        $pluralPlaceholders = $this->placeholders($plural);
-        if ($onePlaceholders !== $pluralPlaceholders) {
-            throw new InvalidArgumentException(
-                $file . ': plural entry "' . $key . '" must use identical placeholders in one and plural forms.',
-            );
-        }
     }
 
     /** @return list<string> */

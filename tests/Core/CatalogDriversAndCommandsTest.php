@@ -109,6 +109,37 @@ NEON);
         self::assertSame('Welcome Ada', $translator->langText('shop.title', format: ['name' => 'Ada']));
     }
 
+    /** @return iterable<string, array{string, non-empty-string, string, array<int, string>}> */
+    public static function sourcePlurals(): iterable {
+        $czech = "        one: '%{count} stránka'\n        few: '%{count} stránky'\n        plural: '%{count} stránek'\n";
+        $czechCounts = [1 => '1 stránka', 2 => '2 stránky', 4 => '4 stránky', 5 => '5 stránek', 0 => '0 stránek'];
+        $slovenian = "        one: '%{count} datoteka'\n        two: '%{count} datoteki'\n        few: '%{count} datoteke'\n        plural: '%{count} datotek'\n";
+        $slovenianCounts = [
+            1 => '1 datoteka', 2 => '2 datoteki', 3 => '3 datoteke', 5 => '5 datotek',
+            0 => '0 datotek', 101 => '101 datoteka', 102 => '102 datoteki', 104 => '104 datoteke',
+        ];
+        foreach (['native', 'php'] as $driver) {
+            yield 'Czech source, ' . $driver => [$driver, 'cs_CZ', $czech, $czechCounts];
+            yield 'Slovenian source, ' . $driver => [$driver, 'sl_SI', $slovenian, $slovenianCounts];
+        }
+    }
+
+    /**
+     * @param non-empty-string $locale
+     * @param array<int, string> $expected Rendered text by count.
+     */
+    #[DataProvider('sourcePlurals')]
+    public function test_source_plural_categories_render_through_both_drivers(string $driver, string $locale, string $forms, array $expected): void {
+        file_put_contents($this->directory . '/copy/shop.neon', "shop:\n    files:\n" . $forms);
+        $this->compiler([$locale], $locale)->compile();
+
+        [, $translator] = $this->runtime($driver, $locale);
+
+        foreach ($expected as $count => $text) {
+            self::assertSame($text, $translator->langText('shop.files.one', 'shop.files.plural', $count, ['count' => $count]));
+        }
+    }
+
     public function test_check_validates_without_writing_and_lists_po_files_a_compile_would_update(): void {
         $command = new CommandTester(new CompileTextCatalogCommand($this->compiler(['en_US'])));
 
@@ -183,7 +214,7 @@ NEON);
     }
 
     /** @param non-empty-list<non-empty-string> $locales */
-    private function compiler(array $locales): TextCatalogCompiler {
+    private function compiler(array $locales, string $sourceLocale = 'en_US'): TextCatalogCompiler {
         return new TextCatalogCompiler(
             new TextCatalogLoader($this->directory . '/copy'),
             new CatalogConfig(
@@ -193,7 +224,7 @@ NEON);
                 sourceRoot: $this->directory,
                 domain: $this->domain,
                 locales: $locales,
-                sourceLocale: 'en_US',
+                sourceLocale: $sourceLocale,
             ),
         );
     }
@@ -214,20 +245,21 @@ NEON);
     }
 
     /** @return array{Localization, TextTranslator} */
-    private function runtime(string $driver): array {
-        $languages = new SupportedLanguages(['en_US', 'cs_CZ']);
+    private function runtime(string $driver, string $defaultLocale = 'en_US'): array {
+        $languages = new SupportedLanguages(['en_US', 'cs_CZ', 'sl_SI']);
         $catalog = new TextCatalog(new TextCatalogLoader($this->directory . '/copy'), $this->directory . '/cache/catalog.php', true);
         $languageDirectory = $this->directory . '/languages';
         if ($driver === 'native') {
-            if ( ! extension_loaded('gettext') || setlocale(LC_MESSAGES, 'cs_CZ.UTF-8', 'cs_CZ') === false) {
-                self::markTestSkipped('The native driver needs ext-gettext and the cs_CZ locale.');
+            $systemLocale = $defaultLocale === 'en_US' ? 'cs_CZ' : $defaultLocale;
+            if ( ! extension_loaded('gettext') || setlocale(LC_MESSAGES, $systemLocale . '.UTF-8', $systemLocale) === false) {
+                self::markTestSkipped('The native driver needs ext-gettext and the ' . $systemLocale . ' locale.');
             }
-            $localization = new Localization($languages, new GettextEnvironment($this->domain, $languageDirectory), 'en_US');
+            $localization = new Localization($languages, new GettextEnvironment($this->domain, $languageDirectory), $defaultLocale);
             return [$localization, new TextTranslator($catalog, new GettextTranslator($this->domain), $this->domain, new StripTagsSanitizer())];
         }
         $environment = new PhpCatalogEnvironment($this->domain, $languageDirectory);
         return [
-            new Localization($languages, $environment, 'en_US'),
+            new Localization($languages, $environment, $defaultLocale),
             new TextTranslator($catalog, new PhpTranslator($environment, $this->domain), $this->domain, new StripTagsSanitizer()),
         ];
     }

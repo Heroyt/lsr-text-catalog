@@ -29,6 +29,7 @@
     "ext-dom": "*",
     "ext-libxml": "*",
     "gettext/gettext": "^5.7",
+    "gettext/languages": "^2.12",
     "nette/neon": "^3.4"
   },
   "require-dev": {

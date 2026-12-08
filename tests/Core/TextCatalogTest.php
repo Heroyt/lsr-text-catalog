@@ -93,6 +93,11 @@ NEON);
         yield 'incomplete plural' => ['shelf.neon', "shelf:\n    books:\n        one: Book\n"];
         yield 'mixed html section' => ['shelf.neon', "shelf:\n    card:\n        html: '<strong>Read</strong>'\n        title: Read\n"];
         yield 'plural placeholder mismatch' => ['shelf.neon', "shelf:\n    books:\n        one: '%{count} book'\n        plural: '%{total} books'\n"];
+        yield 'plural without one' => ['shelf.neon', "shelf:\n    books:\n        few: '%{count} books'\n        plural: '%{count} books'\n"];
+        yield 'plural with CLDR other' => ['shelf.neon', "shelf:\n    books:\n        one: Book\n        other: Books\n        plural: Books\n"];
+        yield 'plural with html' => ['shelf.neon', "shelf:\n    books:\n        one: Book\n        plural: Books\n        html: '<em>Books</em>'\n"];
+        yield 'few placeholder mismatch' => ['shelf.neon', "shelf:\n    books:\n        one: '%{count} book'\n        few: 'A few books'\n        plural: '%{count} books'\n"];
+        yield 'numeric few' => ['shelf.neon', "shelf:\n    books:\n        one: Book\n        few: 3\n        plural: Books\n"];
         yield 'numeric html' => ['shelf.neon', "shelf:\n    card:\n        html: 1\n"];
     }
 
@@ -176,6 +181,16 @@ NEON);
             'htmlKeys' => [],
             'plurals' => ['shelf.readers' => ['one' => 'shelf.books.one', 'plural' => 'shelf.books.plural']],
         ]];
+        yield 'unknown plural form' => [[
+            'texts' => ['shelf.books.one' => 'Book', 'shelf.books.other' => 'Books', 'shelf.books.plural' => 'Books'],
+            'htmlKeys' => [],
+            'plurals' => ['shelf.books' => ['one' => 'shelf.books.one', 'other' => 'shelf.books.other', 'plural' => 'shelf.books.plural']],
+        ]];
+        yield 'plural form references another key' => [[
+            'texts' => ['shelf.books.one' => 'Book', 'shelf.books.few' => 'Books', 'shelf.books.plural' => 'Books'],
+            'htmlKeys' => [],
+            'plurals' => ['shelf.books' => ['one' => 'shelf.books.one', 'few' => 'shelf.books.plural', 'plural' => 'shelf.books.plural']],
+        ]];
     }
 
     /** @param array<string, mixed> $cache */
@@ -216,6 +231,126 @@ NEON);
         $lookup = new TextCatalog(new TextCatalogLoader('/unused'), $config->cacheFile, true);
         self::assertTrue($lookup->isHtml('staff.archive.shelf.rich'));
         self::assertSame($result->definition->texts, $lookup->all());
+    }
+
+    public function test_mapping_with_category_names_but_without_one_or_plural_stays_ordinary_keys(): void {
+        $this->writeSource('shelf.neon', "shelf:\n    size:\n        few: Few books\n        many: Many books\n");
+        $definition = $this->loader()->load();
+        self::assertSame(['shelf.size.few' => 'Few books', 'shelf.size.many' => 'Many books'], $definition->texts);
+        self::assertSame([], $definition->plurals);
+    }
+
+    public function test_czech_source_fills_msgstr_by_cldr_category_and_compiled_lookup_keeps_every_form(): void {
+        $this->writeSource('shelf.neon', <<<'NEON'
+shelf:
+    pages:
+        one: '%{count} stránka'
+        few: '%{count} stránky'
+        plural: '%{count} stránek'
+NEON);
+        $config = $this->config(['cs_CZ'], 'cs_CZ');
+        // A Plural-Forms rule of another shape must not reorder the generated source msgstr.
+        $stale = Translations::create('library', 'cs_CZ');
+        $stale->getHeaders()->setPluralForm(3, '(n == 1) ? 0 : (n >= 5 || n == 0) ? 2 : 1');
+        $this->writePo('cs_CZ', $stale);
+
+        $result = $this->compiler($config)->compile();
+
+        self::assertSame([], $result->missingPluralForms);
+        self::assertSame(
+            ['one' => 'shelf.pages.one', 'few' => 'shelf.pages.few', 'plural' => 'shelf.pages.plural'],
+            $result->definition->plurals['shelf.pages'],
+        );
+        foreach (['po' => new PoLoader(), 'mo' => new MoLoader()] as $extension => $loader) {
+            $translations = $loader->loadFile($this->localePath('cs_CZ', $extension));
+            self::assertSame([3, '(n == 1) ? 0 : ((n >= 2 && n <= 4) ? 1 : 2)'], $translations->getHeaders()->getPluralForm());
+            $pages = $translations->find('shelf.pages', '%{count} stránka');
+            self::assertNotNull($pages);
+            self::assertSame('%{count} stránek', $pages->getPlural());
+            self::assertSame('%{count} stránka', $pages->getTranslation());
+            self::assertSame(['%{count} stránky', '%{count} stránek'], $pages->getPluralTranslations());
+        }
+        $pot = (new PoLoader())->loadFile($config->potFile);
+        self::assertNull($pot->find('shelf.pages.few', '%{count} stránky'));
+        $cached = new TextCatalog(new TextCatalogLoader('/unused'), $config->cacheFile, true);
+        self::assertSame('%{count} stránky', $cached->text('shelf.pages.few'));
+    }
+
+    public function test_source_locale_without_a_declared_form_falls_back_to_plural_and_reports_it(): void {
+        $this->writeSource('shelf.neon', "shelf:\n    pages:\n        one: '%{count} stránka'\n        plural: '%{count} stránek'\n");
+        $compiler = $this->compiler($this->config(['cs_CZ'], 'cs_CZ'));
+
+        self::assertSame(['shelf.pages' => ['few']], $compiler->check()->missingPluralForms);
+        $command = new CommandTester(new CompileTextCatalogCommand($compiler));
+        self::assertSame(Command::SUCCESS, $command->execute([]));
+        self::assertStringContainsString(
+            'Warning: plural entry shelf.pages has no few form; the source locale uses its plural form instead.',
+            $command->getDisplay(),
+        );
+        $pages = (new MoLoader())->loadFile($this->localePath('cs_CZ', 'mo'))->find('shelf.pages', '%{count} stránka');
+        self::assertSame(['%{count} stránek', '%{count} stránek'], $pages?->getPluralTranslations());
+    }
+
+    public function test_english_source_has_no_missing_forms_and_rejects_a_form_it_never_uses(): void {
+        $this->writeSource('shelf.neon', "shelf:\n    books:\n        one: '%{count} book'\n        plural: '%{count} books'\n");
+        self::assertSame([], $this->compiler($this->config())->compile()->missingPluralForms);
+
+        $this->writeSource('shelf.neon', "shelf:\n    books:\n        one: '%{count} book'\n        few: '%{count} books'\n        plural: '%{count} books'\n");
+        $before = $this->artifactBytes();
+        try {
+            $this->compiler($this->config())->compile();
+            self::fail('An English source cannot declare a few form.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'en_US: plural entry "shelf.books" declares the few form, which the source locale never uses (its forms: one, plural).',
+                $exception->getMessage(),
+            );
+        }
+        self::assertSame($before, $this->artifactBytes());
+    }
+
+    public function test_slovenian_source_orders_two_and_few_by_the_gettext_formula(): void {
+        $this->writeSource('shelf.neon', <<<'NEON'
+shelf:
+    files:
+        one: '%{count} datoteka'
+        two: '%{count} datoteki'
+        few: '%{count} datoteke'
+        plural: '%{count} datotek'
+NEON);
+        $this->compiler($this->config(['sl_SI'], 'sl_SI'))->compile();
+        $mo = (new MoLoader())->loadFile($this->localePath('sl_SI', 'mo'));
+        self::assertSame(4, $mo->getHeaders()->getPluralForm()[0] ?? null);
+        $files = $mo->find('shelf.files', '%{count} datoteka');
+        self::assertNotNull($files);
+        self::assertSame('%{count} datoteka', $files->getTranslation());
+        self::assertSame(['%{count} datoteki', '%{count} datoteke', '%{count} datotek'], $files->getPluralTranslations());
+    }
+
+    public function test_frontend_ships_source_plurals_only_for_a_source_locale_beyond_one_and_other(): void {
+        $this->writeSource('shelf.neon', <<<'NEON'
+shelf:
+    title: Knihovna
+    pages:
+        one: '%{count} stránka'
+        few: '%{count} stránky'
+        plural: '%{count} stránek'
+NEON);
+        $this->compiler($this->config(['cs_CZ'], 'cs_CZ'))->compile();
+        $directory = $this->temporaryDirectory . '/frontend';
+        $export = 'export const sourcePlurals = {"%{count} stránka":{"shelf.pages":["%{count} stránka","%{count} stránky","%{count} stránek"]}} satisfies CatalogMessages;' . "\n";
+        foreach (['catalog.ts' => 'RuntimeCatalogGroups', 'catalog.compiled.ts' => 'CompiledCatalogGroups'] as $module => $groupsType) {
+            $contents = (string) file_get_contents($directory . '/' . $module);
+            self::assertStringStartsWith("import type { CatalogMessages, {$groupsType} } from 'lsr-text-catalog/types';\n", $contents);
+            self::assertStringContainsString("as const;\n" . $export . 'export const catalogGroups = ', $contents);
+        }
+        self::assertSame(['shelf.ts'], $this->frontendFiles('texts'));
+
+        $this->writeSource('shelf.neon', "shelf:\n    pages:\n        one: '%{count} page'\n        plural: '%{count} pages'\n");
+        $this->compiler($this->config())->compile();
+        foreach (['catalog.ts', 'catalog.compiled.ts'] as $module) {
+            self::assertStringNotContainsString('sourcePlurals', (string) file_get_contents($directory . '/' . $module));
+        }
     }
 
     public function test_manifest_hashes_exact_artifacts_and_uses_canonical_unicode_json_with_object_records(): void {

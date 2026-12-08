@@ -34,6 +34,14 @@ final class CompileTextCatalogCommand extends Command
             return Command::FAILURE;
         }
 
+        foreach ($result->missingPluralForms as $context => $categories) {
+            $output->writeln(sprintf(
+                '<comment>Warning: plural entry %s has no %s form; the source locale uses its plural form instead.</comment>',
+                OutputFormatter::escape($context),
+                implode(', ', $categories),
+            ));
+        }
+
         if ($check) {
             $output->writeln(sprintf('Checked %d text catalog entries; nothing was written.', count($result->definition->texts)));
             foreach ($result->outdatedFiles as $path) {
