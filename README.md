@@ -14,13 +14,15 @@ composer require lsr/text-catalog
 
 The standard Packagist installation needs no custom Composer repository. To use the optional Vue/Vite integration, install the independently versioned [`lsr-text-catalog`](https://www.npmjs.com/package/lsr-text-catalog) npm package as well.
 
+**Upgrading to 0.5:** plural groups may declare the CLDR forms `zero`, `two`, `few` and `many` next to `one`/`plural`; existing catalogs compile unchanged. A source locale whose plural rule has more categories than `one`/`other` (Czech, Polish, Slovenian, …) now fills its PO, MO and PHP catalogs per category and always gets the CLDR `Plural-Forms` header; compilation warns about each plural group that lacks a form the source locale uses (for a Czech source, add the `few` leaves it names). Frontend modules of such a source gain `sourcePlurals`: upgrade `lsr-text-catalog` npm to `0.3` to render them, `0.2` keeps the `one`/`plural` fallback. Compiled caches and the manifest's `plurals` list every declared form, so recompile after upgrading.
+
 **Upgrading to 0.4:** with `lsr/translations` installed (now `^0.2`; `<0.2` conflicts), every compile also writes `<languageDirectory>/<locale>/LC_MESSAGES/<domain>.php`, the catalog of the `php` driver; ignore it like the MO files. A target PO whose `Plural-Forms` declares another number of forms than CLDR now fails compilation, because the `php` driver could not follow it. In Laravel, `TextTranslator` is a scoped binding.
 
 **Upgrading to 0.3:** frontend artifacts move to format 2 (per-group/per-locale lazy modules), readable only by `lsr-text-catalog` npm `0.2`. Upgrade both packages together and regenerate; PHP-only consumers are unaffected. Application steps are in the npm package's [upgrade guide](https://github.com/Heroyt/lsr-text-catalog-js#upgrading-from-01-artifact-format-1).
 
 ## Requirements
 
-- PHP `>=8.5`, `ext-dom`, `ext-libxml`, `nette/neon ^3.4`, and `gettext/gettext ^5.7`.
+- PHP `>=8.5`, `ext-dom`, `ext-libxml`, `nette/neon ^3.4`, `gettext/gettext ^5.7`, and `gettext/languages ^2.12` (the CLDR plural rules).
 - No mandatory LSR framework, container, native gettext, Node, Vue, Redis, or application bootstrap dependency.
 - Optional DI: install `nette/di ^3.2`.
 - Optional command: install `symfony/console ^7.4 || ^8.0`; `lsr/console ^0.2` can discover the registered service.
@@ -68,7 +70,19 @@ example:
         html: '<strong>%{name}</strong>'
 ```
 
-Keys combine the relative directory/file namespace with nested NEON keys. Directory names and file basenames use camelCase; each file contains exactly one root matching its basename (`example.neon` → `example`). Source text is nonempty and validated; rich text requires an explicit `html` leaf, and plural groups use sibling `one`/`plural` leaves with matching placeholders. `html`, `one`, and `plural` are structural names, not ordinary nested key segments.
+Keys combine the relative directory/file namespace with nested NEON keys. Directory names and file basenames use camelCase; each file contains exactly one root matching its basename (`example.neon` → `example`). Source text is nonempty and validated; rich text requires an explicit `html` leaf. A mapping with a `one` or `plural` leaf is a plural group: `one` (the gettext msgid) and `plural` (the msgid_plural and the CLDR `other` category) are required, the CLDR categories `zero`, `two`, `few` and `many` are optional, and every form uses the same placeholders. `html`, `one`, and `plural` are structural names, not ordinary nested key segments; a plural group allows no other leaves (CLDR `other` is spelled `plural`).
+
+A source language with more plural categories declares them as leaves, for example Czech `few` for 2–4:
+
+```neon
+pages:
+    count:
+        one: '%{count} stránka'
+        few: '%{count} stránky'
+        plural: '%{count} stránek'
+```
+
+The source locale's PO, MO and PHP catalogs fill `msgstr[n]` in the order of the locale's CLDR `Plural-Forms` rule from gettext's language table (`one, few, other` for Czech, `one, two, few, other` for Slovenian), and compilation always writes that rule into the source PO. A category the group does not declare falls back to `plural`: compilation succeeds, lists the gaps in `CompilationResult::$missingPluralForms` (context → categories), and `texts:cache:compile` prints a warning per group, with `--check` too. A form the source locale never selects (`few` in an English source) fails compilation. The rules count integers, so decimal-only categories such as Czech `many` do not apply. Target locales translate every `msgstr` of their own `Plural-Forms` in the PO, as before; `TextTranslator::langText()` still takes the `.one` and `.plural` keys and gettext selects the form.
 
 `TextCatalogDefinition` exposes `texts`, `htmlKeys`, `plurals`, and `sourceFiles`. `TextCatalog` exposes source lookup and HTML membership; it never translates, interpolates, checks freshness, or compiles during lookup. It memoizes the selected definition. Compiled PHP caches are trusted executable build output. Compile during deployment, and restart/reset application-owned service lifetimes as needed when replacing a catalog.
 
@@ -84,11 +98,11 @@ All content is validated and rendered before publication. Outputs are staged, th
 
 With `frontendDirectory` enabled, compilation emits artifact **format 2**. Texts and translations are split per *group* (the root catalog key, i.e. the part of a key before its first `.`; a key without a dot is its own group) and per locale, so applications load only what they render:
 
-- `catalog.ts`: `TextKey`, `HtmlTextKey`, `TextGroup`, HTML membership, locale configuration and `catalogGroups`, a map of lazy `import()` loaders for each group's source texts and per-locale translations.
-- `catalog.compiled.ts`: the same types, locale configuration and `catalogGroups` without source loaders, plus a declaration-only `text` macro.
+- `catalog.ts`: `TextKey`, `HtmlTextKey`, `TextGroup`, HTML membership, locale configuration and `catalogGroups`, a map of lazy `import()` loaders for each group's source texts and per-locale translations. When the source locale has plural categories beyond `one` and `other`, it also exports `sourcePlurals`: the source locale's plural `msgstr` arrays (msgid → context → forms in `Plural-Forms` order), which `lsr-text-catalog` npm `0.3` gives to gettext so the source locale renders the same forms as PHP.
+- `catalog.compiled.ts`: the same types, locale configuration, `sourcePlurals` and `catalogGroups` without source loaders, plus a declaration-only `text` macro.
 - `texts/<group>.ts`: runtime source texts of one group. Keys are stored **relative to the group**: key `game.count.one` in group `game` is stored as `count.one`, and a root leaf whose key equals its group (key `title` in group `title`) is stored under the empty string `""`. Consumers re-add the group prefix (`<group>.<key>`, or just `<group>` for `""`) to recover the semantic key.
 - `texts/<group>.<locale>.ts`: contextual translations of one group for one **non-source** locale. The source locale ships no translation modules because the gettext msgid already is the source text.
-- `catalog.build.json`: format version **2**, configuration identity, source/HTML/plural snapshot, SHA-256 digests of every artifact (including each group module under `artifacts.groups`) and a deterministic generation digest. It is published last as the commit marker.
+- `catalog.build.json`: format version **2**, configuration identity, source/HTML/plural snapshot (each plural lists the text keys of all its declared forms), SHA-256 digests of every artifact (including each group module under `artifacts.groups`) and a deterministic generation digest. It is published last as the commit marker.
 
 Generated modules load `texts/*` through dynamic `import()` (written with `.js` specifiers that TypeScript and Vite resolve to the generated `.ts` files), so bundlers emit them as separate lazy chunks. Groups are camelCase and never contain `.`, so `<group>.ts` and `<group>.<locale>.ts` cannot collide. Locale identifiers may contain `.` and `@` (for example `sr@latin`, `de_DE.UTF-8`); they are used verbatim in file names, loader specifiers and manifest entries. Compilation fails without publishing anything when two generated `texts/` paths differ only by letter case (for example groups `fooBar` and `foobar`, or locales `cs_CZ` and `cs_cz`), because consumers may run on case-insensitive filesystems.
 
